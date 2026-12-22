@@ -1,6 +1,6 @@
 # 邻享生活 · 本地生活优惠与商户服务平台
 
-基于黑马点评课程项目的 Java 后端练习原型，包含商户查询、优惠券秒杀和探店互动。[原型开发记录](https://gitee.com/drunken_cat/hm-dianping)
+面向本地生活服务的 Java 后端原型，提供商户查询、优惠券秒杀和探店互动。[原型开发记录](https://gitee.com/drunken_cat/hm-dianping)
 
 ## 原型功能
 
