@@ -2,6 +2,7 @@ package com.hmdp;
 
 import com.hmdp.service.impl.UserServiceImpl;
 import com.hmdp.utils.RefreshTokenInterceptor;
+import com.hmdp.utils.RateLimiter;
 import com.hmdp.utils.UserHolder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -33,6 +34,9 @@ class AuthSessionTest {
         when(redis.opsForValue()).thenReturn(values);
         UserServiceImpl service = new UserServiceImpl();
         ReflectionTestUtils.setField(service, "stringRedisTemplate", redis);
+        RateLimiter limiter = mock(RateLimiter.class);
+        when(limiter.allow(anyString(), anyInt(), anyLong())).thenReturn(true);
+        ReflectionTestUtils.setField(service, "rateLimiter", limiter);
 
         service.sendCode("13800000000", null);
 
