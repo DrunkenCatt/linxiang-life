@@ -5,10 +5,10 @@
 ## 原型功能
 
 - 商户查询和缓存。使用缓存空值处理缓存穿透，使用逻辑过期和异步重建缓解热点缓存击穿。
-- 优惠券秒杀。使用 Redis Lua 校验库存及一人一单，使用 Redis Stream 异步处理订单，消费端使用 Redisson 锁和数据库库存条件更新。
+- 优惠券秒杀。使用 Redis Lua 原子校验时段、库存和一人一单，Redis Stream 与 RabbitMQ 共同完成可靠异步下单，消费端使用数据库条件更新保障库存一致性。
 - 探店和用户互动。支持笔记、点赞、关注、关注动态、附近商户和签到。
 
-秒杀原型里的消息队列使用 Redis Stream。
+Redis Stream 负责本地预下单转发，RabbitMQ 负责可靠投递和重试。订单提供模拟支付回调、主动取消和超时关单。
 
 ## 本地运行
 
@@ -16,7 +16,7 @@
 
 1. 创建空的 MySQL 库 `hmdp`，将 [数据库表结构](src/main/resources/db/hmdp.sql)导入该库。SQL 仅包含表结构，可按需录入演示数据。
 2. 设置环境变量 `DB_USERNAME` 和 `DB_PASSWORD`。如果 Redis 启用了认证，也设置 `REDIS_PASSWORD`。
-3. 在 Redis 中初始化秒杀消费组。下面的命令在 Redis CLI 中运行一次。
+3. 启动 RabbitMQ，并确保应用账号拥有 linxiang.events 交换机及队列的声明权限。应用启动时会自动声明交换机、订单队列、缓存队列和死信队列。
 
    ```text
    XGROUP CREATE stream.orders g1 0 MKSTREAM
