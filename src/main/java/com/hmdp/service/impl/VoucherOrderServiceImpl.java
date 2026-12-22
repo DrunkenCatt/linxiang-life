@@ -97,8 +97,8 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     @Override
     @Transactional
     public boolean cancelOrder(Long orderId, Long userId) {
-        VoucherOrder order = getOne(query().eq("id", orderId).eq("user_id", userId)
-                .eq("status", 1), false);
+        VoucherOrder order = query().eq("id", orderId).eq("user_id", userId)
+                .eq("status", 1).list().stream().findFirst().orElse(null);
         if (order == null) return false;
         if (!update().set("status", 4).set("update_time", LocalDateTime.now())
                 .eq("id", orderId).eq("status", 1).update()) return false;
