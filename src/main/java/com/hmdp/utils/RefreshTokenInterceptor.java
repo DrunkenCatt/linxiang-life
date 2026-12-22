@@ -8,7 +8,6 @@ import org.springframework.web.servlet.HandlerInterceptor;
 
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
-import javax.servlet.http.HttpSession;
 
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -18,7 +17,7 @@ import static com.hmdp.utils.RedisConstants.LOGIN_USER_TTL;
 
 public class RefreshTokenInterceptor implements HandlerInterceptor {
 
-    private StringRedisTemplate stringRedisTemplate;
+    private final StringRedisTemplate stringRedisTemplate;
 
     public RefreshTokenInterceptor(StringRedisTemplate stringRedisTemplate) {
         this.stringRedisTemplate = stringRedisTemplate;
@@ -32,7 +31,8 @@ public class RefreshTokenInterceptor implements HandlerInterceptor {
             // 放行
             return true;
         }
-        Map<Object, Object> user = stringRedisTemplate.opsForHash().entries(LOGIN_USER_KEY + token);
+        String key = LOGIN_USER_KEY + token;
+        Map<Object, Object> user = stringRedisTemplate.opsForHash().entries(key);
         //Object user = session.getAttribute("user");
         // 1.判断是否需要拦截（ThreadLocal中是否有用户）
         if (user.isEmpty()) {
@@ -41,7 +41,7 @@ public class RefreshTokenInterceptor implements HandlerInterceptor {
         }
         UserHolder.saveUser(BeanUtil.fillBeanWithMap(user,new UserDTO(),false));
 
-        stringRedisTemplate.expire(LOGIN_USER_KEY,LOGIN_USER_TTL, TimeUnit.MILLISECONDS);
+        stringRedisTemplate.expire(key, LOGIN_USER_TTL, TimeUnit.MINUTES);
         // 有用户，则放行
         return true;
     }

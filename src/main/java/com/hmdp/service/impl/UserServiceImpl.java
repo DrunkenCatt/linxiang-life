@@ -18,6 +18,10 @@ import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.connection.BitFieldSubCommands;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.beans.factory.annotation.Value;
+import java.util.Collections;
 import org.springframework.stereotype.Service;
 
 import javax.servlet.http.HttpSession;
@@ -43,6 +47,17 @@ import static com.hmdp.utils.RedisConstants.*;
 @Slf4j
 public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IUserService {
 
+    private static final DefaultRedisScript<Long> CONSUME_CODE =
+            new DefaultRedisScript<>();
+
+    static {
+        CONSUME_CODE.setLocation(new ClassPathResource("consume-code.lua"));
+        CONSUME_CODE.setResultType(Long.class);
+    }
+
+    @Value("${app.auth.log-demo-code:false}")
+    private boolean logDemoCode;
+
     @Autowired
     private StringRedisTemplate stringRedisTemplate;
 
@@ -53,10 +68,10 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         }
 
         String code = RandomUtil.randomNumbers(6);
-        //session.setAttribute("code",code);
-        stringRedisTemplate.opsForValue().set(LOGIN_CODE_KEY+phone,code);
-        stringRedisTemplate.expire(LOGIN_CODE_KEY,LOGIN_CODE_TTL,TimeUnit.MINUTES);
-        log.info("模拟发送验证码{}",code);
+        stringRedisTemplate.opsForValue().set(LOGIN_CODE_KEY + phone, code, LOGIN_CODE_TTL, TimeUnit.MINUTES);
+        if (logDemoCode) {
+            log.info("演示验证码 {}", code);
+        }
         return Result.ok();
     }
 
@@ -66,10 +81,11 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         if(RegexUtils.isPhoneInvalid(phone)){
             return Result.fail("手机号格式错误");
         }
-        //Object code = session.getAttribute("code");
-        String code = stringRedisTemplate.opsForValue().get(LOGIN_CODE_KEY+phone);
-        if(code==null||!code.equals(loginForm.getCode())){
-            return Result.fail("验证码错误");
+        String code = loginForm.getCode();
+        if (code == null || !code.matches("[0-9]{6}") ||
+                !Long.valueOf(1L).equals(stringRedisTemplate.execute(
+                        CONSUME_CODE, Collections.singletonList(LOGIN_CODE_KEY + phone), code))) {
+            return Result.fail("验证码错误或已过期");
         }
         User user = query().eq("phone", phone).one();
         if(user==null){
@@ -86,10 +102,17 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
                         .setIgnoreNullValue(true)
                         .setFieldValueEditor((fieldName, fieldValue) -> fieldValue.toString()));
         String token=UUID.randomUUID().toString(true);
-        stringRedisTemplate.opsForHash().putAll(LOGIN_USER_KEY+token,userMap);
-        stringRedisTemplate.expire(LOGIN_USER_KEY,LOGIN_USER_TTL, TimeUnit.MILLISECONDS);
+        String tokenKey = LOGIN_USER_KEY + token;
+        stringRedisTemplate.opsForHash().putAll(tokenKey, userMap);
+        stringRedisTemplate.expire(tokenKey, LOGIN_USER_TTL, TimeUnit.MINUTES);
 
         return Result.ok(token);
+    }
+
+    @Override
+    public Result logout(String token) {
+        stringRedisTemplate.delete(LOGIN_USER_KEY + token);
+        return Result.ok();
     }
 
     @Override
