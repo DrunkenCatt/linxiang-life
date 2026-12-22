@@ -2,6 +2,7 @@ package com.hmdp.service;
 
 import com.hmdp.entity.BlogComments;
 import com.baomidou.mybatisplus.extension.service.IService;
+import com.hmdp.dto.Result;
 
 /**
  * <p>
@@ -12,5 +13,8 @@ import com.baomidou.mybatisplus.extension.service.IService;
  * @since 2021-12-22
  */
 public interface IBlogCommentsService extends IService<BlogComments> {
+    Result create(BlogComments comment, Long userId);
+    Result listByBlog(Long blogId);
+    Result removeByUser(Long id, Long userId);
 
 }

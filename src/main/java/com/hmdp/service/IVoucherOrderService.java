@@ -17,4 +17,8 @@ public interface IVoucherOrderService extends IService<VoucherOrder> {
     Result seckillVoucher(Long voucherId);
 
     void persistOrder(VoucherOrder order);
+
+    boolean payOrder(Long orderId, Long userId);
+
+    boolean cancelOrder(Long orderId, Long userId);
 }

@@ -34,6 +34,7 @@ import java.util.Random;
 import java.util.concurrent.TimeUnit;
 
 import static com.hmdp.utils.RedisConstants.*;
+import com.hmdp.utils.RateLimiter;
 
 /**
  * <p>
@@ -61,12 +62,18 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
     @Autowired
     private StringRedisTemplate stringRedisTemplate;
 
+    @Autowired
+    private RateLimiter rateLimiter;
+
     @Override
     public Result sendCode(String phone, HttpSession session) {
         if(RegexUtils.isPhoneInvalid(phone)){
             return Result.fail("手机号格式错误");
         }
 
+        if (!rateLimiter.allow(LOGIN_CODE_KEY + "limit:" + phone, 5, 600_000L)) {
+            return Result.fail("验证码请求过于频繁");
+        }
         String code = RandomUtil.randomNumbers(6);
         stringRedisTemplate.opsForValue().set(LOGIN_CODE_KEY + phone, code, LOGIN_CODE_TTL, TimeUnit.MINUTES);
         if (logDemoCode) {
