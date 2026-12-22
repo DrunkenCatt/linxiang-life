@@ -1,94 +1,134 @@
 package com.hmdp.utils;
 
-import cn.hutool.core.util.BooleanUtil;
-import cn.hutool.extra.ssh.JschUtil;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import com.hmdp.entity.Shop;
+import lombok.extern.slf4j.Slf4j;
+import org.redisson.api.RLock;
+import org.redisson.api.RedissonClient;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
-import javax.annotation.Resource;
+import javax.annotation.PreDestroy;
 import java.time.LocalDateTime;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 
 import static com.hmdp.utils.RedisConstants.*;
-import static com.hmdp.utils.RedisConstants.LOCK_SHOP_KEY;
 
+@Slf4j
 @Component
 public class RedisUtils {
-    @Resource
-    private StringRedisTemplate stringRedisTemplate;
+    private final StringRedisTemplate redis;
+    private final RedissonClient redisson;
+    private final Set<Long> refreshing = ConcurrentHashMap.newKeySet();
+    private final ThreadPoolExecutor rebuilds = new ThreadPoolExecutor(
+            2, 2, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(64));
 
-    public void set(String key, Object value, Long time, TimeUnit timeUnit){
-        stringRedisTemplate.opsForValue().set(key, JSONUtil.toJsonStr(value),time,timeUnit);
+    public RedisUtils(StringRedisTemplate redis, RedissonClient redisson) {
+        this.redis = redis;
+        this.redisson = redisson;
     }
 
-    public void setByLogic(String key, Object value, Long time, TimeUnit timeUnit){
-        RedisData data = RedisData.builder().data(value).expireTime(LocalDateTime.now().plusSeconds(timeUnit.toSeconds(time))
-        ).build();
-        stringRedisTemplate.opsForValue().set(key, JSONUtil.toJsonStr(data));
-    }
-
-
-    public <R,ID> R queryById(String preInfix, ID id, Class<R> type, Function<ID,R> function,Long time,TimeUnit timeUnit){
-        //先去redis中查找
-        String json = stringRedisTemplate.opsForValue().get(preInfix + id);
-        if(json!=null){
-            return JSONUtil.toBean(json,type);
-        }
-        //没找到就去数据库中找
-        R r = function.apply(id);
-        if(r==null) set(preInfix+id,"",time,timeUnit);
-        else set(preInfix+id,r,time,timeUnit);
-        return r;
-    }
-
-    private static final ExecutorService CACHE_REBUILD_EXECUTOR =
-            Executors.newFixedThreadPool(10);
-
-    public <R,ID> R queryByIdWithLogicExpire(String prefix,ID id,Class<R> type,Function<ID,R> function,Long time,TimeUnit timeUnit) {
-        LocalDateTime now = LocalDateTime.now();
-        //先去redis中查找
-        String json = stringRedisTemplate.opsForValue().get(prefix + id);
-        if(json==null){
+    public Shop queryShop(Long id, Function<Long, Shop> loadShop) {
+        String key = CACHE_SHOP_KEY + id;
+        String cached = redis.opsForValue().get(key);
+        if ("".equals(cached)) {
             return null;
         }
-        RedisData data = JSONUtil.toBean(json, RedisData.class);
-        JSONObject jsonObject= (JSONObject) data.getData();
-        R r = JSONUtil.toBean(jsonObject, type);
-        LocalDateTime expireTime = data.getExpireTime();
-        if(now.isBefore(expireTime)){
-            return r;
+        RedisData entry = parse(cached);
+        if (entry == null) {
+            return loadUnderLock(id, cached, loadShop);
         }
-        boolean lock = tryLock(String.valueOf(id));
-        if(lock){//获取锁重建线程实现更新缓存？
-            CACHE_REBUILD_EXECUTOR.execute(()->{
-                        try {
-                            R r1 = function.apply(id);
-                            RedisData redisData = new RedisData();
-                            redisData.setData(r1);
-                            redisData.setExpireTime(LocalDateTime.now().plusSeconds(20L));
-                            stringRedisTemplate.opsForValue().set(prefix+id,JSONUtil.toJsonStr(redisData));
-                        } catch (Exception e) {
-                            throw new RuntimeException(e);
-                        } finally {
-                            unLock(String.valueOf(id));
-                        }
-                    }
-            );
+        if (entry.getExpireTime().isBefore(LocalDateTime.now())) {
+            refresh(id, cached, loadShop);
         }
-        return r;
-    }
-    private boolean tryLock(String key){
-        Boolean flag = stringRedisTemplate.opsForValue().setIfAbsent(LOCK_SHOP_KEY + key, "1", LOCK_SHOP_TTL, TimeUnit.SECONDS);
-        return BooleanUtil.isTrue(flag);
+        return JSONUtil.toBean((JSONObject) entry.getData(), Shop.class);
     }
 
-    private void unLock(String key){
-        stringRedisTemplate.delete(LOCK_SHOP_KEY + key);
+    public void invalidateShop(Long id) {
+        RLock lock = redisson.getLock(LOCK_SHOP_KEY + id);
+        lock.lock();
+        try {
+            redis.delete(CACHE_SHOP_KEY + id);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private Shop loadUnderLock(Long id, String previous, Function<Long, Shop> loadShop) {
+        RLock lock = redisson.getLock(LOCK_SHOP_KEY + id);
+        try {
+            if (!lock.tryLock(2, TimeUnit.SECONDS)) {
+                return loadShop.apply(id);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted rebuilding shop cache", e);
+        }
+        try {
+            String key = CACHE_SHOP_KEY + id;
+            String newer = redis.opsForValue().get(key);
+            if (!Objects.equals(newer, previous)) {
+                if ("".equals(newer)) {
+                    return null;
+                }
+                RedisData entry = parse(newer);
+                if (entry != null) {
+                    return JSONUtil.toBean((JSONObject) entry.getData(), Shop.class);
+                }
+            }
+            Shop shop = loadShop.apply(id);
+            if (shop == null) {
+                redis.opsForValue().set(key, "", CACHE_NULL_TTL, TimeUnit.MINUTES);
+            } else {
+                RedisData cached = RedisData.builder()
+                        .data(shop)
+                        .expireTime(LocalDateTime.now().plusMinutes(5))
+                        .build();
+                redis.opsForValue().set(key, JSONUtil.toJsonStr(cached), CACHE_SHOP_TTL, TimeUnit.MINUTES);
+            }
+            return shop;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private RedisData parse(String cached) {
+        if (cached == null) {
+            return null;
+        }
+        RedisData entry = JSONUtil.toBean(cached, RedisData.class);
+        return entry.getExpireTime() != null && entry.getData() instanceof JSONObject ? entry : null;
+    }
+
+    private void refresh(Long id, String cached, Function<Long, Shop> loadShop) {
+        if (!refreshing.add(id)) {
+            return;
+        }
+        try {
+            rebuilds.execute(() -> {
+                try {
+                    loadUnderLock(id, cached, loadShop);
+                } catch (RuntimeException e) {
+                    log.warn("Shop {} cache rebuild failed", id, e);
+                } finally {
+                    refreshing.remove(id);
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            refreshing.remove(id);
+        }
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        rebuilds.shutdownNow();
     }
 }
