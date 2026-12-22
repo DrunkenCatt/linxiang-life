@@ -13,6 +13,11 @@ import org.springframework.transaction.annotation.Transactional;
 
 import javax.annotation.Resource;
 import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
+import java.time.ZoneOffset;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import static com.hmdp.utils.RedisConstants.SECKILL_STOCK_KEY;
 
@@ -44,6 +49,10 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
     @Override
     @Transactional
     public void addSeckillVoucher(Voucher voucher) {
+        if (voucher.getStock() == null || voucher.getStock() <= 0 || voucher.getBeginTime() == null ||
+                voucher.getEndTime() == null || !voucher.getBeginTime().isBefore(voucher.getEndTime())) {
+            throw new IllegalArgumentException("库存或秒杀时段无效");
+        }
         // 保存优惠券
         save(voucher);
         // 保存秒杀信息
@@ -53,7 +62,17 @@ public class VoucherServiceImpl extends ServiceImpl<VoucherMapper, Voucher> impl
         seckillVoucher.setBeginTime(voucher.getBeginTime());
         seckillVoucher.setEndTime(voucher.getEndTime());
         seckillVoucherService.save(seckillVoucher);
-        stringRedisTemplate.opsForValue().set(SECKILL_STOCK_KEY+voucher.getId(),voucher.getStock().toString());
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                stringRedisTemplate.opsForValue().setIfAbsent(SECKILL_STOCK_KEY + voucher.getId(),
+                        voucher.getStock().toString());
+                Map<String, String> window = new HashMap<>();
+                window.put("begin", Long.toString(voucher.getBeginTime().toEpochSecond(ZoneOffset.UTC)));
+                window.put("end", Long.toString(voucher.getEndTime().toEpochSecond(ZoneOffset.UTC)));
+                stringRedisTemplate.opsForHash().putAll("seckill:window:" + voucher.getId(), window);
+            }
+        });
 
     }
 }
